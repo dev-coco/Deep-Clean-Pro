@@ -29,8 +29,8 @@ const categories = {
     '~/Library/iTunes/iPhone\\ Software\\ Updates',
     '~/Library/Containers/*/Data/Library/Caches',
     '~/Library/Containers/*/Data/tmp',
-    // '~/Movies/*.fcpbundle/*/Render\\ Files/*',
-    // '~/Movies/*.fcpbundle/__Trash/*',
+    '~/Movies/*.fcpbundle/*/Render\\ Files/*',
+    '~/Movies/*.fcpbundle/__Trash/*',
     '~/Movies/Final\\ Cut\\ Backups.localized',
     '~/Movies/JianyingPro/User\\ Data/Cache',
     '~/Library/HTTPStorages/*',
@@ -135,6 +135,7 @@ const categories = {
     '~/Library/Application\\ Support/Google/Chrome/*/Service\\ Worker',
     '~/Library/Application\\ Support/Google/Chrome/ShaderCache',
     '~/Library/Application\\ Support/Google/Chrome/component_crx_cache',
+    '~/Library/Application\\ Support/Google/GoogleUpdater/crx_cache/*',
     // Chrome Canary
     '~/Library/Application\\ Support/Google/Chrome\\ Canary/*/GPUCache',
     '~/Library/Application\\ Support/Google/Chrome\\ Canary/*/Storage/ext/*/def/GPUCache',
@@ -951,7 +952,8 @@ const categories = {
     '~/Library/Application\\ Support/Codex/*/Service\\ Worker',
     '~/Library/Application\\ Support/Codex/ShaderCache',
     '~/Library/Application\\ Support/Codex/component_crx_cache',
-    '~/Library/Application\\ Support/Codex/extensions_crx_cache'
+    '~/Library/Application\\ Support/Codex/extensions_crx_cache',
+    '~/Library/Application\\ Support/Codex/WasmTtsEngine/*'
   ],
   用户日志: ['~/Library/Logs', '~/Library/Application\\ Support/*/logs', '~/Library/Application\\ Support/*/Code\\ Cache', '~/Library/Application\\ Support/CrashReporter'],
   系统日志: ['/Library/Logs/*.log', '/Library/Logs/*/*.log', '/Library/Logs/DiagnosticReports', '/private/var/db/DiagnosticPipeline', '/private/var/db/diagnostics/*/*', '/private/var/log'],
@@ -1070,108 +1072,6 @@ const browserVersionDirs = [
 // Shell 参数安全转义工具函数（防止空格、单双引号、括号、$ 等字符引发语法错误或注入）
 function escapeShellArg (arg) {
   return `'${String(arg).replace(/'/g, `'\\''`)}'`
-}
-
-// 扫描 Final Cut Pro 缓存
-async function scanFinalCutProCache () {
-  let userHome = ''
-  try {
-    const homeRes = await window.electronAPI.runShell('echo "$HOME"')
-    userHome = homeRes.stdout ? homeRes.stdout.trim() : ''
-  } catch {
-    userHome = ''
-  }
-
-  // 默认从用户目录开始扫描
-  const roots = userHome ? [userHome] : ['$HOME']
-  // 当前挂载的所有卷
-  const volResult = await execRoot(`sh -c 'for f in /Volumes/*; do [ -d "$f" ] && [ ! -L "$f" ] && basename "$f"; done'`)
-
-  if (volResult.stdout) {
-    volResult.stdout
-      .split('\n')
-      .map(line => line.trim().normalize('NFC'))
-      .filter(Boolean)
-      .forEach(vol => roots.push(`/Volumes/${vol}`))
-  }
-
-  // 扫描单个根目录
-  const scanRoot = async root => {
-    // 保存找到缓存项目
-    const items = []
-
-    const findBundleCmd = `env LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 find ${escapeShellArg(root)} -xdev -type d -iname "*.fcpbundle" 2>/dev/null`
-    const bundleResult = await execRoot(findBundleCmd)
-    if (!bundleResult.stdout) return items
-
-    const bundlePaths = bundleResult.stdout
-      .split('\n')
-      .map(l => l.trim().normalize('NFC'))
-      .filter(Boolean)
-
-    // 当前目录没有 Final Cut Pro 缓存
-    if (bundlePaths.length === 0) return items
-
-    // 每一行转换成独立字符串
-    const lines = []
-
-    // 把 fcpbundle 路径转换成 shell 参数
-    const batchSize = 30
-    for (let i = 0; i < bundlePaths.length; i += batchSize) {
-      const batch = bundlePaths.slice(i, i + batchSize)
-      const quotedBundles = batch.map(escapeShellArg).join(' ')
-      const findSubCmd = `env LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 find ${quotedBundles} -type d \\( -iname "Render Files" -o -iname "__Trash" \\) -exec du -sk {} + 2>/dev/null`
-      const subResult = await execRoot(findSubCmd)
-      if (subResult.stdout) {
-        subResult.stdout
-          .split('\n')
-          .map(l => l.trim().normalize('NFC'))
-          .filter(Boolean)
-          .forEach(l => lines.push(l))
-      }
-    }
-
-    // 遍历每一个缓存目录
-    for (const line of lines) {
-      const tabIndex = line.indexOf('\t')
-      if (tabIndex === -1) continue
-
-      // 获取目录大小，单位 KB
-      const kb = parseInt(line.slice(0, tabIndex), 10) || 0
-      // 获取目录完整路径
-      const dirPath = line.slice(tabIndex + 1).trim().normalize('NFC')
-      if (kb === 0 || !dirPath) continue
-
-      if (/__Trash$/i.test(dirPath)) {
-        const parentBundle = bundlePaths.find(bp => dirPath === `${bp}/__Trash`)
-        if (!parentBundle) continue
-      }
-
-      // 检查当前路径是否在白名单中
-      const isWhitelisted = userWhiteList.some(wlPath => {
-        const normalizedWl = (userHome ? wlPath.replace(/^~/, userHome) : wlPath).normalize('NFC')
-        return dirPath === normalizedWl || dirPath.startsWith(normalizedWl + '/')
-      })
-      if (isWhitelisted) continue
-
-      const bundleMatch = dirPath.match(/([^/]+\.fcpbundle)/i)
-      const bundleName = bundleMatch ? bundleMatch[1] : dirPath.split('/').pop()
-      const label = /__Trash$/i.test(dirPath) ? '__Trash' : 'Render Files'
-
-      // 记录扫描结果
-      items.push({
-        path: dirPath,
-        name: `${bundleName} - ${label}`,
-        kb,
-        checked: true
-      })
-    }
-
-    return items
-  }
-
-  const results = await Promise.all(roots.map(scanRoot))
-  return results.flat()
 }
 
 // 初始化
@@ -1311,7 +1211,7 @@ async function startScanProcess () {
   scanData = {}
 
   const categoryEntries = Object.entries(categories)
-  const total = categoryEntries.length + 1
+  const total = categoryEntries.length
 
   // 已完成的分类数量
   let completedCategories = 0
@@ -1414,13 +1314,6 @@ async function startScanProcess () {
 
   // 旧版浏览器缓存
   await scanBroswerOldVersions(results)
-
-  // Final Cut Pro 缓存
-  const fcpItems = await scanFinalCutProCache()
-  const userCacheEntry = results.find(([category]) => category === '用户缓存')
-  if (userCacheEntry) {
-    userCacheEntry[1].push(...fcpItems)
-  }
 
   completedCategories++
   // 将结果数组转回对象结构
